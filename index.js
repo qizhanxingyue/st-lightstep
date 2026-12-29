@@ -1,7 +1,7 @@
 // Lightstep · phone-first, same-origin SillyTavern extension. No global network or timer patches.
 const KEY = Symbol.for('qizhanxingyue.lightstep.v1');
 const PREF = 'st-lightstep:device:1';
-const DEFAULTS = { mode: 'daily', launch: true, lists: true, motion: true, paint: true, ime: true, avatars: true, past: true };
+const DEFAULTS = { mode: 'daily', launch: true, strategy:'auto', learn:true, progress:true, lists: true, motion: true, paint: true, ime: true, avatars: true, past: true };
 const context = () => globalThis.SillyTavern?.getContext?.();
 const now = () => performance.now();
 const t0 = now();
@@ -9,7 +9,8 @@ const $ = id => document.getElementById(id);
 const clean = data => {
     const result = { ...DEFAULTS };
     if (['off', 'daily', 'fast'].includes(data?.mode)) result.mode = data.mode;
-    for (const key of ['launch','lists','motion','paint','ime','avatars','past']) {
+    if(['auto','many','gentle'].includes(data?.strategy))result.strategy=data.strategy;
+    for (const key of ['launch','learn','progress','lists','motion','paint','ime','avatars','past']) {
         if (typeof data?.[key] === 'boolean') result[key] = data[key];
     }
     return result;
@@ -18,118 +19,483 @@ function loadPrefs() {
     try { return clean(JSON.parse(localStorage.getItem(PREF))); } catch { return clean(); }
 }
 
-// Restrict preloads to local, installed entry files. No custom URLs, query strings or traversal.
+// Startup planner. The extension list is read from the active host; a remembered
+// module is eligible only within the exact same installed version and folder.
+const PLAN_KEY = 'st-lightstep:modules:2';
+const ROOT = '/scripts/extensions/';
+const cleanQuery = /^(?:(?:v|ver|version|rev|hash|t|build|cache)=[a-zA-Z0-9_.+-]{1,48}|_bbk_v=[0-9a-f]{1,14}-[0-9a-f]{1,18})$/i;
 function asset(name, path, kind) {
-    if (typeof path !== 'string' || !path || path.length > 220) return null;
+    if (typeof path !== 'string' || !path || path.length > 220 || typeof name !== 'string') return null;
     if (!/^(?:third-party\/)?[\p{L}\p{N}_. -]+$/u.test(name)) return null;
-    const parts = (name + '/' + path).split('/');
-    if (parts.some(x => !x || /^\.+$/.test(x) || !/^[\p{L}\p{N}_. -]+$/u.test(x))) return null;
-    if (kind === 'css' ? !/\.css$/i.test(path) : !/\.m?js$/i.test(path)) return null;
-    const u = new URL('/scripts/extensions/' + parts.map(encodeURIComponent).join('/'), location.origin);
-    return u.origin === location.origin ? u.href : null;
+    path=path.replace(/^\.\//,'');
+    const [file,query,...rest]=path.split('?');
+    const queryParts=query===undefined?[]:query.split('&');
+    if(rest.length||queryParts.length>2||queryParts.some(p=>!cleanQuery.test(p)))return null;
+    if(queryParts.length===2 && !queryParts.some(p=>p.startsWith('_bbk_v=')))return null;
+    const parts=(name+'/'+file).split('/');
+    if (parts.some(x=>!x || /^\.+$/.test(x) || !/^[\p{L}\p{N}_.@ +~-]+$/u.test(x)))return null;
+    const suffix=kind==='css'?/\.css$/i:kind==='lang'?/\.json$/i:kind==='template'?/\.html$/i:/\.m?js$/i;
+    if(!suffix.test(file))return null;
+    const u=new URL(ROOT+name+'/'+path,location.origin);
+    return u.origin===location.origin ? u.href:null;
 }
-
-function composeSchedule(ext, host, ctx, ownName) {
-    const read = ext.getExtensionManifest || ctx?.getExtensionManifest;
-    const names = ext.extensionNames;
-    const disabled = ctx?.extensionSettings?.disabledExtensions;
-    if (typeof read !== 'function' || !Array.isArray(names) || !Array.isArray(disabled)) return null;
-    const active = new Set(names.filter(x => !disabled.includes(x)));
-    const modules = new Set(ext.modules || []);
-    const ver = String(host?.CLIENT_VERSION || '').split(':')[1] || '';
-    function compatible(min) {
-        if (!min) return true;
-        const a = ver.match(/^(\d+)\.(\d+)\.(\d+)/), b = String(min).match(/^(\d+)\.(\d+)\.(\d+)/);
-        if (!a || !b) return false;
-        for (let i = 1; i <= 3; i++) if (+a[i] !== +b[i]) return +a[i] > +b[i];
+function readPlan() {
+    try {
+        const raw=localStorage.getItem(PLAN_KEY);
+        if(!raw || raw.length>32768)return new Map();
+        const rows=JSON.parse(raw);
+        if(!Array.isArray(rows)||rows.length>64)return new Map();
+        return new Map(rows.filter(row=>Array.isArray(row)&&typeof row[0]==='string' && Array.isArray(row[1])).map(r=>[r[0],{paths:r[1],age:r[2]}]));
+    } catch {return new Map();}
+}
+function dropPlan(){try{localStorage.removeItem(PLAN_KEY);}catch{}}
+async function composeSchedule(ext, host, ctx, ownName) {
+    const read=ext.getExtensionManifest || ctx?.getExtensionManifest;
+    const names=ext.extensionNames;
+    const disabled=ctx?.extensionSettings?.disabledExtensions;
+    if(typeof read!=='function'||!Array.isArray(names)||!Array.isArray(disabled))return null;
+    const off=new Set(disabled), active=new Set(names.filter(n=>!off.has(n)));
+    const modules=new Set(ext.modules||[]);
+    const ver=String(host?.CLIENT_VERSION||'').split(':')[1]||'';
+    const locale=ctx?.getCurrentLocale?.()||'';
+    function compatible(min){
+        if(!min)return true;
+        const a=ver.match(/^(\d+)\.(\d+)\.(\d+)/),b=String(min).match(/^(\d+)\.(\d+)\.(\d+)/);
+        if(!a||!b)return false;
+        for(let i=1;i<=3;i++)if(+a[i]!==+b[i])return +a[i]>+b[i];
         return true;
     }
-    const queue = [];
-    for (const name of active) {
-        if (typeof name !== 'string') continue;
+    const queue=[];
+    let sliceStart=now(), scanned=0;
+    for(const name of active) {
+        // Large installations can spend a long time in the host's per-name manifest lookup.
+        // Return control to the browser in bounded slices while the host starts its next extension.
+        if(++scanned%8===0 && now()-sliceStart>9){
+            if(typeof globalThis.scheduler?.yield==='function')await globalThis.scheduler.yield();
+            else await new Promise(resolve=>setTimeout(resolve,0));
+            sliceStart=now();
+        }
+        if (typeof name!=='string')continue;
         let m;
-        try { m = read(name); } catch { continue; }
+        try {m=read(name);} catch {continue;}
         if (!m || !compatible(m.minimum_client_version) ||
-            (m.requires != null && (!Array.isArray(m.requires) || !m.requires.every(k => modules.has(k)))) ||
-            (m.dependencies != null && (!Array.isArray(m.dependencies) || !m.dependencies.every(k => active.has(k))))) continue;
-        const urls = [asset(name,m.js,'js'),asset(name,m.css,'css')].filter(Boolean);
-        if (urls.length) queue.push({ name, urls, order: parseInt(m.loading_order,10), title: String(m.display_name || name) });
+            (m.requires!=null && (!Array.isArray(m.requires)||!m.requires.every(k=>modules.has(k)))) ||
+            (m.dependencies!=null && (!Array.isArray(m.dependencies)||!m.dependencies.every(k=>active.has(k)))))continue;
+        const js=asset(name,m.js,'js'), css=asset(name,m.css,'css');
+        const lang=locale && m.i18n && Object.hasOwn(m.i18n,locale)?asset(name,m.i18n[locale],'lang'):null;
+        if(!js&&!css)continue;
+        const id=js&&/^[\w.+-]{1,55}$/.test(m.version||'')?
+            JSON.stringify([name,m.version,m.js,ver,locale]):'';
+        queue.push({name,id,js,css,lang,order:parseInt(m.loading_order,10),title:String(m.display_name||name).slice(0,75)});
     }
-    queue.sort((a,b) => a.order - b.order || a.title.localeCompare(b.title));
-    const i = queue.findIndex(x => x.name === ownName);
-    return i < 0 ? null : queue.slice(i+1);
+    queue.sort((a,b)=>a.order-b.order || a.title.localeCompare(b.title));
+    const me=queue.findIndex(item=>item.name===ownName);
+    return me<0?null:queue.slice(me+1);
 }
 
-// Browser hints only: the host keeps exclusive control of extension execution and CSS insertion.
-function warmStartup(ext, host, state, ownName, onCleanup) {
-    const net = navigator.connection;
-    const hints = document.createElement('link').relList;
-    if (net?.saveData || ['slow-2g','2g'].includes(net?.effectiveType)) { state.launchNote = '省流量模式，已跳过'; return; }
-    const modules = !!hints?.supports?.('modulepreload');
-    const styles = !!hints?.supports?.('preload');
-    if (!modules && !styles) { state.launchNote = '浏览器未提供预载'; return; }
-    const list = composeSchedule(ext, host, context(), ownName);
-    if (!list) { state.launchNote = '当前酒馆没有兼容的清单接口'; return; }
-    const windowSize = net?.effectiveType === '3g' ? 2 : 4;
-    const known = new Set(), issued = new Set(), slots = new Map(), links = [];
-    let cursor = 0, finished = false, endTimer = 0;
-    const realUrl = node => node?.tagName === 'SCRIPT' ? node.src :
-        (node?.tagName === 'LINK' && node.rel === 'stylesheet' ? node.href : '');
-    for (const node of document.querySelectorAll('script[src],link[rel="stylesheet"]')) known.add(realUrl(node));
-    function fill() {
-        const excluded = context()?.extensionSettings?.disabledExtensions;
-        if (!Array.isArray(excluded)) return;
-        while (!finished && slots.size < windowSize && cursor < list.length) {
-            const item = list[cursor++];
-            if (excluded.includes(item.name) || item.urls.some(x => known.has(x))) continue;
-            for (const href of item.urls) {
-                const css = href.endsWith('.css');
-                if (issued.has(href) || (css ? !styles : !modules)) continue;
-                const hint = document.createElement('link');
-                hint.rel = css ? 'preload' : 'modulepreload';
-                if (css) hint.as='style';
-                hint.href=href;
-                hint.dataset.lightstep='preload';
-                hint.addEventListener('load',()=>{state.loaded++;},{once:true});
-                hint.addEventListener('error',()=>{state.failed++;},{once:true});
-                links.push(hint);
-                issued.add(href);
-                state.hints++;
-                slots.set(item.name,item);
-                document.head.append(hint);
+// Only static module and template paths observed in an entry's load window. Avoid importing code, reading
+// response bodies, or recording query strings other than plain asset revisions.
+function safeChild(item,relative){
+    if(typeof relative!=='string'||relative.length>160||!relative)return null;
+    if(/^(?:(?:html|templates|views|src|dist)\/[\w./@~-]+|(?:settings|template|panel|drawer))\.html(?:\?|$)/i.test(relative))
+        return asset(item.name,relative,'template');
+    if(!/^(?:(?:src|lib|libs|modules|chunks|dist|build|vendor|assets|scripts|js|static|core)\/[\w./@~-]*|[\w.@~-]+)\.m?js(?:\?|$)/i.test(relative))return null;
+    const url=asset(item.name,relative,'js');
+    return url && url!==item.js ? url:null;
+}
+function learnPlan(list,resources,readyHints,boot){
+    const byName=new Map(), plan=[];
+    let count=0;
+    for (const item of list) {
+        if(!item.id || !item.jsEnd || !item.start || item.jsError)continue;
+        item.learned=new Set();
+        byName.set(item.name,item);
+    }
+    for(const entry of resources){
+        const template=/\.html(?:\?|$)/i.test(entry.name);
+        if(template?!['fetch','xmlhttprequest'].includes(entry.initiatorType):entry.initiatorType!=='script')continue;
+        if(entry.duration<3||entry.responseStatus>=400 ||
+           entry.decodedBodySize>600000 || !entry.name.startsWith(location.origin+ROOT))continue;
+        const rel=entry.name.slice((location.origin+ROOT).length);
+        const hit=rel.match(/^((?:third-party\/)?[^/]+)\/(.+)$/);
+        if(!hit)continue;
+        let item;
+        try{item=byName.get(decodeURIComponent(hit[1]));}catch{continue;}
+        if(!item||item.learned.size>=4 || entry.startTime+3<item.start)continue;
+        // The host may await an activation hook after the module's load event.
+        const end = template ? Math.min(item.nextStart || boot.end, item.jsEnd+3800) : item.jsEnd;
+        if(entry.responseEnd>end+5)continue;
+        if(safeChild(item,hit[2])===entry.name)item.learned.add(hit[2]);
+    }
+    for (const item of byName.values()){
+        // Retire unconfirmed paths periodically rather than requesting stale files forever.
+        const age=(item.age||0)+1;
+        if(age<5)for(const path of item.prior||[]){
+            if(item.learned.size>=4)break;
+            if(readyHints.has(safeChild(item,path)))item.learned.add(path);
+        }
+        if(!item.learned.size)continue;
+        const files=Array.from(item.learned).slice(0,48-count);
+        plan.push([item.id,files,age>=5?0:age]);count+=files.length;
+        if(count>=48)break;
+    }
+    try {
+        const text=JSON.stringify(plan);
+        if(text.length<=32768){
+            if(count)localStorage.setItem(PLAN_KEY,text);else dropPlan();
+            boot.saved=count;
+        }
+    } catch {boot.saved=-1;}
+}
+
+// Passive, page-local startup measurements. Only coarse categories, numbers
+// and the display labels of extension entries survive the resource callback.
+const startupPaths = new Map([
+    ['/api/plugins/baibaoku/v1/extensions/manifest-bundle','柏宝库 · 合并清单'],
+    ['/api/plugins/baibaoku/v1/settings/fast-get','柏宝库 · 设置'],
+    ['/api/plugins/baibaoku/v1/fast-version','柏宝库 · 版本'],
+    ['/api/plugins/baibaoku/v1/characters/fast-list','柏宝库 · 角色列表'],
+    ['/api/plugins/baibaoku/v1/chats/recent','柏宝库 · 最近聊天'],
+    ['/api/settings/get','酒馆设置'], ['/api/characters/all','角色列表'],
+    ['/api/avatars/get','用户头像'], ['/api/backgrounds/all','背景列表'],
+    ['/api/groups/all','群组列表'], ['/api/chats/recent','最近聊天'],
+    ['/api/chats/get','聊天载入'], ['/api/chats/group/get','群聊载入'],
+    ['/api/extensions/discover','扩展发现'], ['/api/extensions/version','扩展版本检查'],
+    ['/api/extensions/update','扩展更新'], ['/api/plugins/baibaoku/v1/early/bridge.js','柏宝库 · 启动脚本']
+]);
+function trackBoot(state, progress) {
+    const b=state.boot;
+    const groups=new Map();
+    let observer, lastUpdate=t0, lastSignal='', ticker, surface, retired=false;
+    let lastGroup='', signalTime=0, stamp=0;
+    b.bundled=!!globalThis.__baibaokuStaticAssets?.enabled;
+    b.blocks=[];
+    function digest(rows){
+        for(const r of rows) {
+            if(!r.name || r.duration<0 || r.entryType!=='resource')continue;
+            const same=r.name.startsWith(location.origin+'/');
+            const path=same?r.name.slice(location.origin.length).split(/[?#]/,1)[0]:'';
+            let label=startupPaths.get(path);
+            if(!label && path.startsWith(ROOT)&&path.endsWith('/manifest.json'))label='独立扩展清单';
+            if(!label && path.startsWith(ROOT)&&/\.(?:m?js|css|html|json)$/i.test(path))label='扩展静态资源';
+            if(!label && path.startsWith('/api/plugins/baibaoku/'))label='柏宝库 · 其他资源';
+            if(!label && path.startsWith('/scripts/')&&path.endsWith('.js'))label='酒馆核心脚本';
+            if(!label && path.startsWith('/thumbnail'))label='缩略图';
+            if(!label && !same && /^https?:\/\//.test(r.name)){
+                const suffix=r.name.split(/[?#]/,1)[0];
+                if(r.initiatorType==='css'||/\.(?:woff2?|ttf|otf)$/i.test(suffix))label='站外字体或样式资源';
+                else if(/\.css$/i.test(suffix))label='站外样式';
+                else if(r.initiatorType==='script')label='站外脚本';
+            }
+            if(!label)continue;
+            const total=groups.get(label)||{label,count:0,max:0,errors:0};
+            total.count++;
+            total.max=Math.max(total.max,Math.round(r.duration));
+            if(r.responseStatus>=400)total.errors++;
+            groups.set(label,total);
+            if(label==='柏宝库 · 合并清单'){b.bundleMs=r.duration;b.bundled=true;}
+            if(r.responseEnd>=t0 && r.responseEnd>=signalTime && startupPaths.has(path)){
+                lastGroup=label;
+                signalTime=r.responseEnd;
             }
         }
     }
-    const observer = new MutationObserver(records => {
-        let changed = false;
-        for (const record of records) for (const node of record.addedNodes) {
-            const url = realUrl(node);
-            if (!url) continue;
-            known.add(url);
-            for (const [name, item] of slots) {
-                if (item.urls.includes(url)) { slots.delete(name); changed=true; }
+    try {
+        // No global resource-buffer changes. Older browsers may expose only part of early startup.
+        const initial=performance.getEntriesByType('resource');
+        digest(initial);
+        observer=new PerformanceObserver(list=>{if(!retired)digest(list.getEntries());});
+        observer.observe({type:'resource'});
+    } catch { /* Stage events still work without performance entries. */ }
+
+    const loader=document.querySelector('#loader.splash-screen, #preloader .splash-screen') ||
+        document.querySelector('#loader .splash-message')?.parentElement;
+    function attach() {
+        if(surface || !loader?.isConnected || !progress)return;
+        const wrap=document.createElement('div');
+        wrap.id='lightstep-start';
+        wrap.setAttribute('aria-hidden','true');
+        const shadow=wrap.attachShadow({mode:'open'});
+        shadow.innerHTML=`<style>
+        :host{display:block!important;flex:none!important;pointer-events:none!important;margin:0 auto!important;
+        color:inherit!important;width:min(330px,84vw,100%)!important;font:14px/1.4 system-ui,sans-serif!important;
+        text-align:left!important;box-sizing:border-box!important;min-height:0!important;letter-spacing:normal!important}
+        header{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;opacity:.87}
+        b{font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
+        .track{background:#899c9950;height:4px;border-radius:6px;margin:9px 0;overflow:hidden}
+        i{background:#53bfae;height:100%;display:block;transform-origin:left;transform:scaleX(0)}
+        p,small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;margin:0}
+        small{font-size:11.5px;opacity:.77;margin-top:4px}
+        @media(max-height:460px){small{display:none}.track{margin:5px 0}:host{font-size:12px!important}}
+        </style><header><span>轻步 · 启动观察</span><b></b></header><div class="track"><i></i></div><p></p><small></small>`;
+        surface={wrap,elapsed:shadow.querySelector('b'),line:shadow.querySelector('p'),
+            bar:shadow.querySelector('i'),sub:shadow.querySelector('small')};
+        loader.append(wrap);
+    }
+    function removeSurface(){
+        clearTimeout(ticker);
+        surface?.wrap.remove();
+        surface=null;
+        document.documentElement.removeAttribute('data-ls-splash');
+    }
+    function update(){
+        if(retired || !loader?.isConnected){removeSurface();return;}
+        if(!document.hidden){
+            const t=now();
+            // Avoid flashing a secondary UI on fast starts.
+            if(t-t0>=800)attach();
+            if(surface){
+                let label,sub;
+                const elapsed=Math.floor((t-lastUpdate)/1000);
+                const title=b.pendingTitle;
+                const count=b.observed||0;
+                const ratio=b.planned ? Math.min(1,count/b.planned) : 0;
+                if(b.initialized!=null) label='正在完成酒馆初始化';
+                else if(b.end!=null) label='扩展阶段结束 · 正在准备酒馆';
+                else if(title) label='等待入口 · '+title;
+                else if(b.lastTitle)label='最近完成 · '+b.lastTitle;
+                else label='正在准备扩展与界面';
+                if(navigator.onLine===false){
+                    sub='浏览器报告网络已断开 · 等待连接恢复';
+                }else if(elapsed>=7){
+                    sub='此阶段已等待 '+elapsed+' 秒 · 可截图记录当前步骤';
+                }else if(b.end!=null && lastGroup && signalTime>=b.end){
+                    sub='最近响应 · '+lastGroup;
+                }else if(b.end!=null)sub='正在等待酒馆就绪信号';
+                else sub=b.planned?'扩展入口已响应 '+count+' / '+b.planned : '等待扩展清单或就绪信号';
+                surface.elapsed.textContent=(t/1000).toFixed(1)+' s';
+                if(surface.line.textContent!==label)surface.line.textContent=label;
+                if(surface.sub.textContent!==sub)surface.sub.textContent=sub;
+                surface.bar.style.transform='scaleX('+ratio+')';
             }
         }
-        if (changed) fill();
-    });
-    observer.observe(document.head,{childList:true});
-    observer.observe(document.body,{childList:true});
-    const stop = () => {
-        if(finished) return;
-        finished=true;
-        observer.disconnect();
-        clearTimeout(endTimer);
-        for (const el of links) el.remove();
-        slots.clear();
+        ticker=setTimeout(update,650);
+    }
+    b.touch=(key)=>{
+        if(lastSignal!==key){lastSignal=key; lastUpdate=now();}
     };
-    endTimer=setTimeout(stop,45000);
-    onCleanup(stop);
-    fill();
-    state.launchNote = list.length ? '启动预载已运行' : '没有待加载的扩展';
+    if(loader){
+        document.documentElement.setAttribute('data-ls-splash','');
+        if(progress)ticker=setTimeout(update,820);
+    }
+    function finish(){
+        if(retired)return;
+        retired=true;
+        clearTimeout(stamp);
+        removeSurface();
+        if(observer){
+            try{ digest(observer.takeRecords());observer.disconnect(); }catch{}
+        }
+        b.blocks=Array.from(groups.values()).sort((x,y)=>y.max-x.max);
+        b.touch=null;
+    }
+    // A broken host may never emit APP_READY. An observer should not run for the entire tab lifetime.
+    stamp=setTimeout(finish,180000);
+    return {finish};
 }
+
+async function warmStartup(ext,host,state,ownName,opts,valid,onCleanup) {
+    const b=state.boot;
+    const ctx=context();
+    const list=await composeSchedule(ext,host,ctx,ownName);
+    if(!valid())return;
+    if(!list){state.launchNote='酒馆未提供兼容的扩展清单，沿用原生加载';return;}
+    b.planned=list.length;
+    const conn=navigator.connection, reduced=conn?.saveData||['slow-2g','2g'].includes(conn?.effectiveType);
+    // A high RTT can be classified as 3g on an otherwise fast link. Do not serialize
+    // dozens of small extensions just because their server is far away.
+    const limited = conn?.downlink>0 && conn.downlink<=1.1;
+    const slow = conn?.effectiveType==='3g';
+    const gentle=opts.strategy==='gentle'||limited||(navigator.deviceMemory>0&&navigator.deviceMemory<=2)
+        || (slow && list.length<24 && opts.strategy!=='many');
+    const many=!gentle && (opts.strategy==='many'||list.length>=24);
+    let resources=performance.getEntriesByType?.('resource')||[];
+    const manifestRows=resources.filter(r=>r.name.startsWith(location.origin+ROOT)&&r.name.endsWith('/manifest.json')&&r.startTime<t0);
+    b.manifests=manifestRows.length;
+    if(b.manifests){
+        b.manifestMs=Math.max(...manifestRows.map(r=>r.responseEnd))-Math.min(...manifestRows.map(r=>r.startTime));
+    }
+    const proto=manifestRows[manifestRows.length-1]?.nextHopProtocol || performance.getEntriesByType?.('navigation')?.[0]?.nextHopProtocol;
+    const multiplex=/^(h2|h3)/.test(proto||'');
+    const ahead=gentle?3:many?(slow?10:multiplex?18:12):6;
+    const budget=gentle?3:many?(slow?6:multiplex?12:6):5;
+    const support=document.createElement('link').relList;
+    const canModule=support?.supports?.('modulepreload');
+    const canPreload=support?.supports?.('preload');
+    const warm=opts.launch&&!reduced&&(canModule||canPreload);
+    const remember=warm&&opts.learn&&canModule&&!gentle;
+    const plan=remember?readPlan():new Map();
+    const blocked=opts.launch?(reduced?'省流量模式，已跳过':'浏览器未提供预载'):'已关闭启动预载';
+    state.launchNote=warm?(list.length?(gentle?'保守预载':many?'多插件预载':'常规预载'):'没有待加载的扩展'):blocked;
+    b.limit=warm?budget:0;b.ahead=warm?ahead:0;
+    const targets=new Map(),seen=new Set(),hints=new Set(),success=new Set(),links=[];
+    const work=[];
+    // A matching module/style that the server has already requested must not be requested twice.
+    for(const el of document.querySelectorAll('link[rel="modulepreload"][href], link[rel="preload"][href]')){
+        if(el.disabled || (el.media && !window.matchMedia?.(el.media)?.matches)) continue;
+        if(el.rel==='modulepreload'||el.as==='style'||el.as==='fetch') hints.add(el.href);
+    }
+    let slots=0,front=0,cursor=0,closed=false,timeout,previous=null;
+    let children=0, resourceObserver=null;
+    list.forEach((item,i)=>{
+        item.i=i;
+        for(const url of [item.js,item.css])if(url)targets.set(url,item);
+        if(!warm)return;
+        if(item.lang&&canPreload)work.push({item,href:item.lang,kind:'lang'});
+        if(item.js&&canModule)work.push({item,href:item.js,kind:'js'});
+        if(item.css&&canPreload)work.push({item,href:item.css,kind:'css'});
+        const saved=plan.get(item.id);
+        if(saved && item.id && children<48) {
+            item.prior=saved.paths.slice(0,4);
+            item.age=Number.isInteger(saved.age)?saved.age:0;
+            for(const relative of item.prior){
+                const href=safeChild(item,relative);
+                if(!href||children>=48)continue;
+                const template=/\.html(?:\?|$)/i.test(relative);
+                if(template && !canPreload)continue;
+                // Do not replay a remembered submodule if the current import map assigns it a new revision.
+                if(!template && href.includes('_bbk_v=') && typeof import.meta.resolve==='function'){
+                    const plain=href.split('?')[0];
+                    try {
+                        const mapped=import.meta.resolve(plain);
+                        if(mapped!==plain && mapped!==href)continue;
+                    }catch{continue;}
+                }
+                work.push({item,href,kind:template?'template':'dep'});children++;
+            }
+        }
+    });
+    if(remember && globalThis.PerformanceObserver){
+        try{
+            resources=[];
+            const collect=items=>{
+                for(const entry of items)if(resources.length<750 && ['script','fetch','xmlhttprequest'].includes(entry.initiatorType) &&
+                    entry.name.startsWith(location.origin+ROOT))resources.push(entry);
+            };
+            const po=new PerformanceObserver(records=>collect(records.getEntries()));
+            po.observe({type:'resource'});
+            resourceObserver={close(){collect(po.takeRecords());po.disconnect();}};
+        }catch{resourceObserver=null;}
+    }
+    const hrefOf=el=>el?.tagName==='SCRIPT'?el.src:el?.tagName==='LINK'&&el.rel==='stylesheet'?el.href:'';
+    function register(el){
+        const url=hrefOf(el),item=targets.get(url);
+        if(!item || seen.has(url))return false;
+        seen.add(url);
+        const time=now();
+        if(item.start==null){
+            if(previous && previous!==item)previous.nextStart=time;
+            previous=item;
+            item.start=time;
+            b.pendingTitle=item.title;
+            b.touch?.('entry:'+item.i);
+        }
+        front=Math.max(front,item.i+1);
+        return true;
+    }
+    function finishEvent(event){
+        const url=hrefOf(event.target),item=targets.get(url);
+        if(!item)return;
+        register(event.target);
+        item.end=now();
+        if(url===item.js){item.jsEnd=item.end;item.jsError=event.type==='error';}
+        if(url===item.css)item.cssEnd=item.end;
+        if(event.type==='error')b.entryErrors++;
+        if(!item.finished && (!item.js||item.jsEnd) && (!item.css||item.cssEnd)){
+            item.finished=true;b.observed++;
+            b.pendingTitle='';
+            b.lastTitle=item.title;
+            b.touch?.('entry-end:'+item.i);
+        }
+    }
+    function pump(){
+        if(closed||!warm||document.hidden||state.failed>=4)return;
+        const disabled=ctx.extensionSettings?.disabledExtensions;
+        if(!Array.isArray(disabled))return;
+        while(slots<budget && cursor<work.length){
+            const {item,href,kind}=work[cursor];
+            if(item.i>=front+ahead)break;
+            cursor++;
+            if(seen.has(href)||hints.has(href)||disabled.includes(item.name))continue;
+            if((item.start && kind==='lang')||(item.jsEnd && (kind==='dep'||kind==='template')))continue;
+            const tag=document.createElement('link');
+            if(kind==='css'){tag.rel='preload';tag.as='style';}
+            else if(kind==='lang'||kind==='template'){tag.rel='preload';tag.as='fetch';tag.crossOrigin='anonymous';}
+            else tag.rel='modulepreload';
+            if(item.i>=front+3)tag.fetchPriority='low';
+            tag.dataset.lightstep='preload';
+            tag.href=href;
+            const release=event=>{
+                tag.onload=tag.onerror=null;
+                if(closed)return;
+                slots--;
+                if(event.type==='load'){state.loaded++;success.add(href);}
+                else {
+                    state.failed++;
+                    if(kind==='dep'||kind==='template')dropPlan();
+                }
+                pump();
+            };
+            tag.onload=tag.onerror=release;
+            state.hints++;slots++;
+            if(kind==='dep'||kind==='template')b.childHints++;
+            if(kind==='lang')b.langHints++;
+            hints.add(href);links.push(tag);document.head.append(tag);
+        }
+    }
+    const observer=new MutationObserver(records=>{
+        let changed=false;
+        for(const r of records)for(const el of r.addedNodes)if(register(el))changed=true;
+        if(changed)pump();
+    });
+    const stop=reason=>{
+        if(closed)return;
+        closed=true;
+        clearTimeout(timeout);observer.disconnect();
+        document.removeEventListener('load',finishEvent,true);
+        document.removeEventListener('error',finishEvent,true);
+        document.removeEventListener('visibilitychange',pump);
+        resourceObserver?.close();
+        for(const link of links){link.onload=link.onerror=null;link.remove();}
+        if(reason==='timeout')state.launchNote='预载观察超时，剩余扩展沿用原生加载';
+        if(reason!=='done')return;
+        b.end??=now();
+        const tracked=list.filter(item=>item.start && item.end);
+        b.gaps=tracked.map(item=>({title:item.title,time:Math.round((item.nextStart||b.end)-item.end)}))
+            .filter(x=>x.time>=600).sort((x,y)=>y.time-x.time).slice(0,3);
+        b.slowest=tracked.map(item=>({title:item.title,time:Math.round(item.end-item.start)}))
+            .sort((a,b)=>b.time-a.time).slice(0,5);
+        if(remember && !state.failed && tracked.length && opts.learn) {
+            try{learnPlan(list,resourceObserver?resources:(performance.getEntriesByType?.('resource')||[]),success,b);}catch{}
+        }
+    };
+    onCleanup(stop);
+    document.addEventListener('load',finishEvent,true);
+    document.addEventListener('error',finishEvent,true);
+    document.addEventListener('visibilitychange',pump);
+    for(const el of document.querySelectorAll('script[src],link[rel="stylesheet"]'))register(el);
+    observer.observe(document.head,{childList:true});observer.observe(document.body,{childList:true});
+    timeout=setTimeout(()=>stop('timeout'),90000);
+    pump();
+}
+
 
 // Scope containment to repeated list items. Leave the chat DOM, editors, and content of cards alone.
 const CSS_TEXT = `
+html[data-ls-splash] #preloader{
+    background-color:#14181e!important;
+    -webkit-backdrop-filter:none!important;
+    backdrop-filter:none!important;
+}
+html[data-ls-splash] #loader.splash-screen {
+    gap:clamp(8px,3.6vh,32px)!important;
+}
+html[data-ls-splash] #loader.splash-screen,
+html[data-ls-splash] #loader.splash-screen #load-spinner{
+    transition-duration:0s!important;
+    transition-delay:0s!important;
+}
+@media(max-height:520px){html[data-ls-splash] #loader.splash-screen .splash-logo{width:min(70px,15vh)!important}}
 #lightstep-entry{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:42px;margin:5px 0;width:100%;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box}
 #lightstep-entry small{font-size:.78em;opacity:.8}
 @supports (content-visibility:auto) and (contain-intrinsic-block-size:auto 70px) {
@@ -517,13 +883,14 @@ function makeComfort(data,wants){
 }
 
 function makeRuntime() {
-    let prefs = loadPrefs(), alive = false, ready = false, epoch = 0, style, button, host, cancelPreload;
+    let prefs = loadPrefs(), alive = false, ready = false, stageDone=false, epoch = 0, style, button, host, cancelPreload;
     let installedDuration, savedDuration, cachedPanel, panelLoad, native = false;
     const cleanup = [];
-    const data = { start:t0, ready:null, hints:0, loaded:0, failed:0, launchNote:'尚未启用', maxGap:0, frames:0, stalls:0,
+    let tracking=null;
+    const data = { boot:{planned:0,observed:0,entryErrors:0,blocks:[],gaps:[],initialized:null,bundleMs:null,pendingTitle:'',lastTitle:'',manifests:0,manifestMs:null,limit:0,ahead:0,end:null,slowest:[],childHints:0,langHints:0,saved:0},start:t0, ready:null, hints:0, loaded:0, failed:0, launchNote:'尚未启用', maxGap:0, frames:0, stalls:0,
         combined:0, past:0, owner:'', bai:false, avatarOwner:false, sharedLists:false, since:0, costs:new Map(), canTrace:false, volatile:false, renderSupported:!!globalThis.CSS?.supports?.('content-visibility','auto') && CSS.supports('contain-intrinsic-block-size','auto 66px') };
     const active = () => alive && prefs.mode !== 'off';
-    const comfort = makeComfort(data,key=>active() && prefs[key]);
+    const comfort = makeComfort(data,key=>active() && stageDone && prefs[key]);
     function listen(el,type,fn,options) {
         el.addEventListener(type,fn,options);
         cleanup.push(()=>el.removeEventListener(type,fn,options));
@@ -554,13 +921,16 @@ function makeRuntime() {
             else el.removeAttribute(attr);
         }
         applyDuration();
-        if (!active() || !prefs.launch) cancelPreload?.();
+        if (!active()) cancelPreload?.();
         if (!active()) cachedPanel?.pause?.();
         comfort.sync();
         if (button) button.lastElementChild.textContent = ({off:'已暂停',daily:'日常',fast:'轻快'})[prefs.mode] + '  ›';
     }
     function change(patch){
+        const prev=prefs;
         prefs=clean({...prefs,...patch});
+        if ((prev.launch&&!prefs.launch)||(prev.learn&&!prefs.learn))cancelPreload?.();
+        if (!prefs.learn||!prefs.launch){dropPlan(); data.boot.saved=0;}
         try {localStorage.setItem(PREF,JSON.stringify(prefs));data.volatile=false;} catch {data.volatile=true;}
         apply();
     }
@@ -584,26 +954,35 @@ function makeRuntime() {
     }
     function reset() {data.combined=data.frames=data.maxGap=data.stalls=0;data.costs.clear();data.since=now();}
     function stopFrame(){cancelAnimationFrame(raf);raf=last=until=0;}
+    function endStage(){
+        stageDone=true;
+        if(active() && data.boot.end==null){
+            data.boot.end=now();data.boot.touch?.('account');
+        }
+        cancelPreload?.('done');
+        cancelPreload=null;
+    }
     function complete(){
         if(!alive || ready)return;
         ready=true;
         data.ready=now();data.since=data.ready;
+        endStage();
+        tracking?.finish();tracking=null;
         comfort.sync();
         observeSlowFrames(data,cleanup);
-        cancelPreload?.();
         mount();
         applyDuration();
     }
-    function open(){
+    function open(section=''){
         if(!alive)return;
         comfort.sync();
-        if(cachedPanel){cachedPanel.open();return;}
+        if(cachedPanel){cachedPanel.open(section);return;}
         if(panelLoad)return panelLoad;
         const version=epoch;
-        panelLoad=import('./panel.js?v=1.1.0').then(mod=>{
+        panelLoad=import('./panel.js?v=1.2.0').then(mod=>{
             if(!alive || version!==epoch)return;
-            cachedPanel=mod.createPanel({prefs:()=>prefs,data,change,reset,defaults:DEFAULTS,native});
-            cachedPanel.open();
+            cachedPanel=mod.createPanel({prefs:()=>prefs,data,change,reset,defaults:DEFAULTS,native,forget:()=>{dropPlan();data.boot.saved=0;}});
+            cachedPanel.open(section);
         }).catch(()=>globalThis.toastr?.warning?.('轻步面板未能加载，请检查网络后重试。'))
         .finally(()=>{if(version===epoch)panelLoad=null;});
         return panelLoad;
@@ -638,26 +1017,37 @@ function makeRuntime() {
         const owner=myPath.match(/^\/scripts\/extensions\/(third-party\/[^/]+)\/[^/]+\.js$/)?.[1];
         const isNative = /^https?:$/.test(location.protocol) && !!owner && !!firstScript && !window.__TAURI_INTERNALS__ && !window.__TAURITAVERN__;
         native=isNative;
+        if(!ready&&active()){
+            try { tracking=trackBoot(data,prefs.progress); } catch { tracking=null; }
+        }
+        if(!isNative || ready) {stageDone=true;comfort.sync();}
         if(isNative) {
             // Import the same already running ESM instances. No entry code of other extensions is imported here.
-            const ext = active() && prefs.launch && !ready ? import('/scripts/extensions.js') : Promise.resolve(null);
+            const ext = active() && !ready ? import('/scripts/extensions.js') : Promise.resolve(null);
             Promise.all([ext,import(firstScript.src)]).then(([e,h])=>{
                 if(!alive || version!==epoch)return;
                 host=h;
                 applyDuration();
-                if(!ready && active() && e && prefs.launch)
-                    warmStartup(e,h,data,decodeURIComponent(owner),stop=>{cancelPreload=stop;});
+                if(!ready && !stageDone && active() && e)
+                    return warmStartup(e,h,data,decodeURIComponent(owner),prefs,
+                        ()=>alive && !stageDone && !ready && version===epoch && active(),
+                        stop=>{cancelPreload=stop;});
             }).catch(()=>{data.launchNote='宿主接口未就绪，沿用原生加载';});
         } else if(!isNative)data.launchNote='兼容模式，仅使用界面优化';
         if(ready)observeSlowFrames(data,cleanup);
         bind(types.APP_READY,complete);
-        bind(types.APP_INITIALIZED,()=>{if(alive){cancelPreload?.();mount();applyDuration();}});
+        bind(types.APP_INITIALIZED,()=>{
+            if(!alive)return;
+            endStage();
+            data.boot.initialized=now();data.boot.touch?.('finish');
+            mount();comfort.sync();applyDuration();
+        });
         bind(types.THEME_UPDATED,applyDuration);
         for (const key of ['CHAT_CHANGED','CHAT_LOADED','WORLDINFO_UPDATED','MESSAGE_UPDATED','MESSAGE_EDITED','MORE_MESSAGES_LOADED','GENERATION_ENDED','CHARACTER_PAGE_LOADED']){
             bind(types[key], comfort.refresh);
         }
         // No full settings event listener. Frequent background saves should not cause list work.
-        bind(types.EXTENSION_SETTINGS_LOADED, comfort.sync);
+        bind(types.EXTENSION_SETTINGS_LOADED, ()=>{endStage();comfort.sync();});
         const motionPref = window.matchMedia?.('(prefers-reduced-motion: reduce)');
         if(motionPref?.addEventListener)listen(motionPref,'change',applyDuration);
         const nativeMotion=$('reduced_motion');
@@ -665,17 +1055,23 @@ function makeRuntime() {
         for(const e of ['pointerdown','scroll','input'])listen(document,e,sample,{passive:true,capture:true});
         listen(document,'visibilitychange',stopFrame);
         mount();
+        if(!stageDone){
+            // If a customized client misses initialization events, resume UI work without delaying its loader.
+            const fallback=setTimeout(()=>{if(alive&&!stageDone){stageDone=true;comfort.sync();}},12000);
+            cleanup.push(()=>clearTimeout(fallback));
+        }
         const parser=ctx.SlashCommandParser;
         if(parser?.addCommandObject && ctx.SlashCommand?.fromProps && !parser.commands?.lightstep){
             try { parser.addCommandObject(ctx.SlashCommand.fromProps({
-                name:'lightstep',helpString:'打开轻步流畅优化，调整菜单响应、绘制和启动预载。',
-                callback:()=>{globalThis[KEY]?.open();return '';}
+                name:'lightstep',helpString:'查看流畅设置与长帧。输入 /lightstep start 直达启动分析。',
+                callback:(_args,value)=>{globalThis[KEY]?.open(String(value||'').trim().toLowerCase()==='start'?'start':'');return '';}
             })); } catch { /* Drawer remains available on legacy clients. */ }
         }
     }
     function disable(){
         if(!alive)return;
         alive=false;epoch++;
+        tracking?.finish();tracking=null;
         cancelPreload?.();cancelPreload=null;
         for (const fn of cleanup.splice(0)) {try{fn();}catch{}}
         stopFrame();reset();apply();

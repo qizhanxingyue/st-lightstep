@@ -17,6 +17,36 @@ button:hover{background:var(--soft)}
 .features .row{padding:10px 0}
 .features .row small{line-height:1.45}
 #coop{margin:0 0 12px;background:var(--soft);padding:9px 11px;border-radius:9px;color:var(--fg)}
+.startup .tabs{margin-top:3px}
+.startup .tabs button{font-size:13px;min-height:35px}
+.startup .tabs button:disabled{opacity:.5;cursor:default}
+.startup .stats b{font-size:16px}
+.startup .stats{margin:8px 0}
+.startup .bar{margin:3px 0 9px;font-size:12px;color:var(--muted)}
+.startup .bar button{font-size:12px}
+#bootDetails{margin:6px 0 0;padding-bottom:10px}
+#bootDetails h3{font-size:13px;padding-top:8px;border-top:1px solid var(--line)}
+#slowBoot .bootrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;font-size:12px;margin:9px 0;align-items:center}
+#slowBoot span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#slowBoot b{font-variant-numeric:tabular-nums;font-size:12px}
+#slowBoot i{display:block;margin-top:4px;background:var(--ctrl);height:4px;border-radius:8px;grid-column:1/-1;overflow:hidden}
+#slowBoot em{display:block;height:100%;background:var(--accent);border-radius:inherit}
+#bootMode{margin:8px 0}
+#stages{font-variant-numeric:tabular-nums;background:var(--soft);padding:10px 12px;border-radius:12px}
+#stages .bar{margin:0;color:var(--fg)}#stages h3{font-size:13px}#bootTime{font:650 18px/1.2 system-ui;color:var(--accent)}
+#parts{height:7px;display:flex;gap:2px;overflow:hidden;border-radius:7px;margin:10px 0}
+.stage{display:flex;align-items:center;gap:6px;font-size:12px;padding:2px 0}
+.stage b{margin-left:auto;white-space:nowrap}
+.stage:before{content:'';width:8px;height:8px;flex:none;border-radius:4px}
+#parts i:nth-child(1),.stage:has(#beforeTime):before{background:#719cc9}
+#parts i:nth-child(2),.stage:has(#extensionTime):before{background:#249680}
+#parts i:nth-child(3),.stage:has(#tailTime):before{background:#c99054}
+#advice{font-size:12px;color:var(--fg);margin:7px 0}
+#requests{margin:0;padding:0 0 8px;border-top:1px solid var(--line)}
+#requests summary{font-size:13px}
+#topRequests .bar{margin:5px 0;color:var(--fg)}
+#topRequests b{white-space:nowrap}
+#topRequests span{overflow-wrap:anywhere}
 #trace{margin:12px 0 3px;padding:10px 12px;border:1px solid var(--line);border-radius:12px}
 #trace[hidden]{display:none}
 #trace .bar{font-size:12px;margin:6px 0 0;overflow-wrap:anywhere}
@@ -56,7 +86,7 @@ footer{border-top:1px solid var(--line);padding:10px 16px;min-height:60px}footer
 @media(max-width:370px){.page{padding:12px}header,footer{padding:10px 12px}.row{gap:8px}.stats b{font-size:16px}#save,h2 small{display:none}.box{padding:0 11px}}
 </style>
 <main>
-<header><h2><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 28 26 8M11 23C8 6 23 6 31 5c-1 11-4 23-19 20M17 17h10M5 16H2M7 10H4"/></svg>轻步<small>LIGHTSTEP　1.1</small></h2><button id="close" aria-label="关闭">×</button></header>
+<header><h2><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 28 26 8M11 23C8 6 23 6 31 5c-1 11-4 23-19 20M17 17h10M5 16H2M7 10H4"/></svg>轻步<small>LIGHTSTEP　1.2</small></h2><button id="close" aria-label="关闭">×</button></header>
 <section class="page">
 <div class="tabs" role="group" aria-label="流畅模式"><button data-mode="off">暂停</button><button data-mode="daily">日常</button><button data-mode="fast">轻快</button></div>
 <p id="hint" role="status"></p>
@@ -64,8 +94,30 @@ footer{border-top:1px solid var(--line);padding:10px 16px;min-height:60px}footer
 <label class="row"><span>缩短菜单动画<small>加快面板与按钮响应，尊重系统减弱动态效果设置。</small></span><input type="checkbox" id="motion"></label>
 <label class="row"><span>精简界面特效<small>降低模糊、阴影等绘制开销。</small></span><input type="checkbox" id="paint"></label>
 <label class="row"><span>长列表按需绘制<small id="listInfo">按实测行高为角色、人设、预设、世界书和存档列表留位。</small></span><input type="checkbox" id="lists"></label>
-<label class="row"><span>启动预载<small>提前下载扩展入口。下次刷新生效。</small></span><input type="checkbox" id="launch"></label>
+<label class="row"><span>启动预载<small>让同站扩展、样式和语言包提前下载。</small></span><input type="checkbox" id="launch"></label>
 </div>
+<details class="features startup" id="launchBox">
+<summary id="bootTitle">多插件启动与耗时</summary>
+<div class="tabs" role="group" aria-label="启动策略">
+<button data-strategy="gentle">保守</button><button data-strategy="auto">自动</button><button data-strategy="many">多插件</button>
+</div>
+<p id="bootMode"></p>
+<div id="stages">
+  <div class="bar"><h3>页面打开到酒馆就绪</h3><b id="bootTime">—</b></div>
+  <div id="parts" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="stage"><span>轻步启动前</span><b id="beforeTime">—</b></div>
+  <div class="stage"><span>后续扩展加载</span><b id="extensionTime">—</b></div>
+  <div class="stage"><span>角色、背景等初始化与收尾</span><b id="tailTime">—</b></div>
+</div>
+<p id="bootStats"></p>
+<p id="advice"></p>
+<div id="bootDetails"><h3>入口等待时间较长的扩展</h3><div id="slowBoot"></div><p>含下载、依赖与执行等待，各项可能重叠。不代表这项扩展导致了卡顿。</p></div>
+<p id="gapNote" hidden></p><details id="requests"><summary>查看初始化资源耗时</summary>
+<div id="topRequests"></div><p>每类显示最慢的一次完成时间，含并行下载和排队，不能直接相加。浏览器可能只保留部分早期记录。</p></details>
+<label class="row split"><span>初始化进度<small>在原生初始化界面显示当前步骤，不跳过酒馆的就绪检查。</small></span><input type="checkbox" id="progress"></label>
+<label class="row split"><span>记住启动依赖<small>只在本机记住扩展版本与少量同站脚本、模板路径。升级后重学，不保存正文。</small></span><input type="checkbox" id="learn"></label>
+<div class="bar"><span id="savedCount" role="status"></span><button id="forgetPaths" type="button">清除记录</button></div>
+</details>
 <details class="features" id="extra">
 <summary>中文搜索、头像与长聊天</summary>
 <label class="row"><span>中文搜索合并<small>拼音选字后再筛选。伴侣搜索框快速连输时合并刷新，不处理聊天输入。</small></span><input type="checkbox" id="ime"></label>
@@ -169,7 +221,7 @@ function createWarm(native) {
     return {get supported(){return supported();}, get enabled(){return running;}, get note(){return note;}, set};
 }
 
-export function createPanel({prefs,data,change,reset,defaults,native}) {
+export function createPanel({prefs,data,change,reset,defaults,native,forget}) {
     const warm = createWarm(native);
     const dialog=document.createElement('dialog');
     dialog.id='lightstep-dialog';
@@ -181,9 +233,71 @@ export function createPanel({prefs,data,change,reset,defaults,native}) {
     root.innerHTML=html;
     const byId=id=>root.getElementById(id);
     const tabs=Array.from(root.querySelectorAll('button[data-mode]'));
+    const policies=Array.from(root.querySelectorAll('[data-strategy]'));
+    const sec=value=>Number.isFinite(value)?(value/1000).toFixed(2)+' s':'—';
+    function drawBoot(c){
+        const b=data.boot, inactive=c.mode==='off'||!c.launch;
+        for(const btn of policies){
+            btn.disabled=inactive;
+            btn.setAttribute('aria-pressed',String(btn.dataset.strategy===c.strategy));
+        }
+        byId('bootTitle').textContent=b.planned?'启动分析 · '+b.observed+' 个扩展入口':'启动分析与预载';
+        byId('bootMode').textContent=inactive?'启动预载已关闭。下次刷新后按原生方式加载。':({
+            gentle:'限制提前下载数量，适合网络慢或设备发热时使用。',
+            auto:'24 个扩展起自动加大预载范围，慢网或低内存时收窄。',
+            many:'优先扩大预载范围。省流量和慢网保护仍生效。'
+        })[c.strategy]+' 设置下次刷新生效。';
+        const a=data.start, running=b.end!==null&&b.end>=a&&data.ready!==null&&data.ready>=b.end;
+        const t=running?[a,b.end-a,data.ready-b.end]:[0,0,0];
+        byId('beforeTime').textContent=sec(a);
+        byId('tailTime').textContent=sec(running?t[2]:null);
+        byId('parts').hidden=!running;
+        root.querySelectorAll('#parts i').forEach((bar,i)=>bar.style.width=100*t[i]/Math.max(data.ready,1)+'%');
+        byId('progress').checked=c.progress;byId('progress').disabled=c.mode==='off';
+        const main=t.indexOf(Math.max(...t));
+        const summaryHint=[
+            '等待主要发生在轻步运行前。检查网络、版本检查、酒馆设置与清单请求。',
+            '扩展阶段最长。下方可对照加载较慢的入口，耗时包含依赖与等待。',
+            '扩展后等待最长。请对照角色、背景及账户资料的资源耗时。'
+        ];
+        byId('advice').textContent=!running?'这次未取得完整启动事件，刷新后再看。':
+            data.ready<2500?'这次启动各阶段耗时较短。':summaryHint[main];
+        byId('requests').hidden=!b.blocks.length;
+        byId('topRequests').replaceChildren(...b.blocks.map(g=>{
+            const row=document.createElement('div'),label=document.createElement('span'),val=document.createElement('b');
+            row.className='bar';label.textContent=g.label+' × '+g.count+(g.errors?'（'+g.errors+' 次错误）':'');
+            val.textContent=g.max<1000?g.max+' ms':sec(g.max);row.append(label,val);return row;
+        }));
+        byId('extensionTime').textContent=sec(b.end===null?null:b.end-data.start);
+        byId('bootTime').textContent=sec(data.ready);
+        let summary=[];
+        if(b.bundleMs!==null)summary.push('柏宝库合并清单 '+sec(b.bundleMs));
+        else if(b.manifests)summary.push(b.manifests+' 份清单跨度 '+sec(b.manifestMs));
+        else if(b.bundled)summary.push('检测到柏宝库静态加速');
+        if(b.limit)summary.push('本次最多提前 '+b.ahead+' 个扩展，同时发起 '+b.limit+' 项预载');
+        if(b.langHints||b.childHints)summary.push('含 '+b.langHints+' 份语言包、'+b.childHints+' 个已知依赖');
+        if(b.entryErrors)summary.push(b.entryErrors+' 个入口资源报错');
+        byId('bootStats').textContent=summary.length?summary.join('。')+'。':'';
+        byId('learn').checked=c.learn;
+        byId('learn').disabled=inactive;
+        byId('savedCount').textContent=b.saved===-1?'当前浏览器不允许保存':b.saved>0?'本次记住 '+b.saved+' 条路径':'本次未保存路径';
+        byId('gapNote').hidden=!b.gaps.length;
+        if(b.gaps.length)byId('gapNote').textContent='入口响应后仍有等待：'+b.gaps.map(g=>g.title+' 之后 '+sec(g.time)).join('，')+'。这段可能包含扩展初始化、下一项语言包或其他任务。';
+        byId('bootDetails').hidden=!b.slowest.length;
+        byId('slowBoot').replaceChildren(...b.slowest.map(item=>{
+            const row=document.createElement('div'),label=document.createElement('span'),time=document.createElement('b');
+            const line=document.createElement('i'),bar=document.createElement('em');
+            row.className='bootrow';
+            label.textContent=item.title;label.title=item.title;
+            time.textContent=item.time+' ms';
+            bar.style.width=Math.max(1,100*item.time/Math.max(1,b.slowest[0].time))+'%';
+            line.append(bar);row.append(label,time,line);return row;
+        }));
+    }
     function draw(){
         const c=prefs();
         const off=c.mode==='off';
+        drawBoot(c);
         for(const b of tabs)b.setAttribute('aria-pressed',String(b.dataset.mode===c.mode));
         byId('hint').textContent={
             off:'已恢复原生绘制与动画。已下载的资源会保留在本页。',
@@ -231,22 +345,30 @@ export function createPanel({prefs,data,change,reset,defaults,native}) {
     }
     for (const k of ['launch','paint','lists','motion','ime','avatars','past'])byId(k).onchange=()=>{change({[k]:byId(k).checked});draw();};
     for(const b of tabs)b.onclick=()=>{change({mode:b.dataset.mode});draw();};
+    for(const button of policies)button.onclick=()=>{change({strategy:button.dataset.strategy});draw();};
+    byId('progress').onchange=()=>{change({progress:byId('progress').checked});draw();};
+    byId('learn').onchange=()=>{change({learn:byId('learn').checked});draw();};
+    byId('forgetPaths').onclick=()=>{forget();draw();byId('savedCount').textContent='已清除，下次可重新学习';};
     byId('warm').onchange=()=>{warm.set(byId('warm').checked);draw();};
     byId('clear').onclick=()=>{reset();draw();};
-    byId('reset').onclick=()=>{warm.set(false);change(defaults);reset();draw();};
+    byId('reset').onclick=()=>{warm.set(false);forget();change(defaults);reset();draw();};
     byId('done').onclick=byId('close').onclick=()=>dialog.close();
     dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close()});
     for(const section of root.querySelectorAll('details'))section.addEventListener('toggle',event=>{
-        if (event.target.open){draw(); event.target.scrollIntoView({block:'nearest'});}
+        if (event.target.open){draw(); event.target.scrollIntoView({block:event.target.id==='launchBox'?'start':'nearest'});}
     });
     document.body.append(dialog);
     return {
         visible:()=>dialog.open,
-        open(){
+        open(section){
             if(!dialog.isConnected)document.body.append(dialog);
             draw();
             if(!dialog.open)dialog.showModal();
-            root.querySelector('.page').scrollTop=0;
+            const box=byId('launchBox');
+            if(section==='start'){
+                box.open=true;
+                box.scrollIntoView({block:'start'});
+            }else root.querySelector('.page').scrollTop=0;
         },
         pause(){warm.set(false);},
         destroy(){warm.set(false);if(dialog.open)dialog.close();dialog.remove();}
