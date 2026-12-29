@@ -1,0 +1,12 @@
+{
+  "display_name": "轻步 · 流畅优化 (Lightstep)",
+  "loading_order": -90,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "author": "qizhanxingyue",
+  "version": "1.0.0",
+  "homePage": "https://github.com/qizhanxingyue/st-lightstep",
+  "auto_update": false,
+  "hooks": { "enable": "onEnable", "disable": "onDisable" }
+}
