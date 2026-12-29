@@ -8,6 +8,15 @@ button,select,input{font:inherit;cursor:pointer;margin:0;color:inherit;touch-act
 button{border:0;background:none;border-radius:10px;font-weight:550;padding:9px 12px}
 button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 button:hover{background:var(--soft)}
+.features{margin-top:12px;padding:0 14px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+.features summary{padding:12px 0;font-size:14px;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.features summary::-webkit-details-marker{display:none}
+.features summary::after{content:'＋';font-size:16px;line-height:1}
+.features[open] summary::after{content:'−'}
+.features[open] summary{border-bottom:1px solid var(--line)}
+.features .row{padding:10px 0}
+.features .row small{line-height:1.45}
+#coop{margin:0 0 12px;background:var(--soft);padding:9px 11px;border-radius:9px;color:var(--fg)}
 #trace{margin:12px 0 3px;padding:10px 12px;border:1px solid var(--line);border-radius:12px}
 #trace[hidden]{display:none}
 #trace .bar{font-size:12px;margin:6px 0 0;overflow-wrap:anywhere}
@@ -47,16 +56,23 @@ footer{border-top:1px solid var(--line);padding:10px 16px;min-height:60px}footer
 @media(max-width:370px){.page{padding:12px}header,footer{padding:10px 12px}.row{gap:8px}.stats b{font-size:16px}#save,h2 small{display:none}.box{padding:0 11px}}
 </style>
 <main>
-<header><h2><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 28 26 8M11 23C8 6 23 6 31 5c-1 11-4 23-19 20M17 17h10M5 16H2M7 10H4"/></svg>轻步<small>LIGHTSTEP　1.0</small></h2><button id="close" aria-label="关闭">×</button></header>
+<header><h2><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 28 26 8M11 23C8 6 23 6 31 5c-1 11-4 23-19 20M17 17h10M5 16H2M7 10H4"/></svg>轻步<small>LIGHTSTEP　1.1</small></h2><button id="close" aria-label="关闭">×</button></header>
 <section class="page">
 <div class="tabs" role="group" aria-label="流畅模式"><button data-mode="off">暂停</button><button data-mode="daily">日常</button><button data-mode="fast">轻快</button></div>
 <p id="hint" role="status"></p>
 <div class="box">
 <label class="row"><span>缩短菜单动画<small>加快面板与按钮响应，尊重系统减弱动态效果设置。</small></span><input type="checkbox" id="motion"></label>
 <label class="row"><span>精简界面特效<small>降低模糊、阴影等绘制开销。</small></span><input type="checkbox" id="paint"></label>
-<label class="row"><span>长列表按需绘制<small id="listInfo">适用于角色、书架和伴侣列表。若滚动跳位可单独关闭。</small></span><input type="checkbox" id="lists"></label>
+<label class="row"><span>长列表按需绘制<small id="listInfo">按实测行高为角色、人设、预设、世界书和存档列表留位。</small></span><input type="checkbox" id="lists"></label>
 <label class="row"><span>启动预载<small>提前下载扩展入口。下次刷新生效。</small></span><input type="checkbox" id="launch"></label>
 </div>
+<details class="features" id="extra">
+<summary>中文搜索、头像与长聊天</summary>
+<label class="row"><span>中文搜索合并<small>拼音选字后再筛选。伴侣搜索框快速连输时合并刷新，不处理聊天输入。</small></span><input type="checkbox" id="ime"></label>
+<label class="row"><span>头像按需加载<small>为新建的原生角色与人设列表头像启用浏览器懒加载和异步解码。</small></span><input type="checkbox" id="avatars"></label>
+<label class="row"><span>长聊天按需绘制<small>从 24 楼起，仅处理屏幕外普通旧楼。保留首楼和最近 6 楼，不改聊天内容。</small></span><input type="checkbox" id="past"></label>
+<p id="coop"></p>
+</details>
 <div class="bar"><h3>本页实测</h3><button id="clear">清空交互记录</button></div>
 <div class="stats"><span><b id="loaded">—</b>预载成功 / 发起</span><span><b id="stalls">—</b>长帧 > 50 ms</span><span><b id="gap">—</b>最长帧间隔</span></div>
 <p id="note"></p>
@@ -171,15 +187,30 @@ export function createPanel({prefs,data,change,reset,defaults,native}) {
         for(const b of tabs)b.setAttribute('aria-pressed',String(b.dataset.mode===c.mode));
         byId('hint').textContent={
             off:'已恢复原生绘制与动画。已下载的资源会保留在本页。',
-            daily:'适合日常使用，减少界面等待并保留主要动效。',
+            daily:'减少界面等待，保留主要动效。',
             fast:'进一步减少文字发光和背景动画，优先保证操作响应。',
         }[c.mode];
-        for(const k of ['launch','paint','lists','motion']){
+        for(const k of ['launch','paint','lists','motion','ime','avatars','past']){
             byId(k).checked=c[k];
             byId(k).disabled=off || (k==='lists'&&!data.renderSupported);
         }
         if(!data.renderSupported)byId('lists').checked=false;
         if(!data.renderSupported)byId('listInfo').textContent='当前浏览器不支持按需绘制，已自动跳过。';
+        const pastSupported=data.renderSupported && typeof ResizeObserver==='function' && globalThis.CSS?.supports?.('selector(:has(*))');
+        byId('past').disabled=off||!pastSupported;
+        if(!pastSupported)byId('past').checked=false;
+        const notes=[];
+        if(off)notes.push('轻步已暂停。');
+        else{
+            if(data.bai)notes.push('已检测到柏宝箱，轻步会跳过已接管的项目。');
+            if(c.lists && data.sharedLists)notes.push('部分原生列表由柏宝箱管理。');
+            if(c.avatars && data.avatarOwner)notes.push('头像由柏宝箱管理。');
+            if(c.past && data.owner==='伴侣和柏宝箱') notes.push('伴侣和柏宝箱均启用了长聊天优化，轻步已让出。若滚动跳位，建议两者只留一个。');
+            else if(c.past)notes.push(!pastSupported?'浏览器不支持长聊天按需绘制。':data.owner?'聊天楼层由'+data.owner+'管理。':data.past?'轻步已为 '+data.past+' 条普通旧楼保留高度。':'当前没有需要优化的普通旧楼。');
+            if(c.ime)notes.push('本页已合并 '+data.combined+' 次中间输入。');
+        }
+        byId('coop').textContent=notes.join('');
+        byId('coop').hidden=!notes.length;
         byId('save').textContent=data.volatile?'仅本页生效':'本机自动保存';
         byId('loaded').textContent=data.hints?data.loaded+' / '+data.hints:'—';
         byId('stalls').textContent=data.frames?data.stalls+' 次':'—';
@@ -198,15 +229,15 @@ export function createPanel({prefs,data,change,reset,defaults,native}) {
         byId('warm').disabled=off||(!warm.supported && !warm.enabled);
         byId('warmNote').textContent=!warm.supported?'此客户端或当前连接不支持原生预热。':warm.note;
     }
-    for (const k of ['launch','paint','lists','motion'])byId(k).onchange=()=>{change({[k]:byId(k).checked});draw();};
+    for (const k of ['launch','paint','lists','motion','ime','avatars','past'])byId(k).onchange=()=>{change({[k]:byId(k).checked});draw();};
     for(const b of tabs)b.onclick=()=>{change({mode:b.dataset.mode});draw();};
     byId('warm').onchange=()=>{warm.set(byId('warm').checked);draw();};
     byId('clear').onclick=()=>{reset();draw();};
     byId('reset').onclick=()=>{warm.set(false);change(defaults);reset();draw();};
     byId('done').onclick=byId('close').onclick=()=>dialog.close();
     dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close()});
-    root.querySelector('details').addEventListener('toggle',event=>{
-        if (event.target.open)event.target.scrollIntoView({block:'nearest'});
+    for(const section of root.querySelectorAll('details'))section.addEventListener('toggle',event=>{
+        if (event.target.open){draw(); event.target.scrollIntoView({block:'nearest'});}
     });
     document.body.append(dialog);
     return {
